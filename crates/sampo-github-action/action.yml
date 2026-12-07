@@ -73,10 +73,12 @@ inputs:
   github-token:
     description: "GitHub token to create/update PRs (defaults to GITHUB_TOKEN env)"
     required: false
-  use-local-build:
-    description: "If true, build and use the local version instead of installing from crates.io"
-    required: false
-    default: "false"
+  fork-binary-url:
+    description: "URL of a SHA-pinned fork binary release asset"
+    required: true
+  fork-binary-sha256:
+    description: "Expected SHA-256 digest of the fork binary"
+    required: true
 
 outputs:
   released:
@@ -115,7 +117,8 @@ runs:
         INPUT_DISCUSSION_CATEGORY: ${{ inputs['discussion-category'] }}
         INPUT_RELEASE_ASSETS: ${{ inputs['release-assets'] }}
         INPUT_GITHUB_TOKEN: ${{ inputs['github-token'] }}
-        INPUT_USE_LOCAL_BUILD: ${{ inputs['use-local-build'] }}
+        FORK_BINARY_URL: ${{ inputs['fork-binary-url'] }}
+        FORK_BINARY_SHA256: ${{ inputs['fork-binary-sha256'] }}
       run: |
         set -euo pipefail
 
@@ -141,39 +144,28 @@ runs:
           source "$HOME/.cargo/env"
         fi
 
-        # Install cargo-binstall for faster binary installation
-        if ! command -v cargo-binstall >/dev/null 2>&1; then
-          echo "Installing cargo-binstall..."
-          curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-        fi
-
-        # Extract the pinned version from this action's own Cargo.toml
-        ACTION_VERSION=$(sed -n 's/^version *= *"\([^"]*\)"/\1/p' "${{ github.action_path }}/Cargo.toml" | head -1)
-        if [[ -z "${ACTION_VERSION}" ]]; then
-          echo "Failed to extract version from ${{ github.action_path }}/Cargo.toml" >&2
+        # Fork builds are published per source commit; never fall back to crates.io.
+        if [[ ! "$FORK_BINARY_URL" =~ ^https://github\.com/vitaliytv/sampo/releases/download/fork-[0-9a-f]{40}/sampo-github-action-[a-zA-Z0-9_-]+$ ]]; then
+          echo "Expected a commit-pinned fork binary URL" >&2
           exit 1
         fi
-        echo "Pinned sampo-github-action version: ${ACTION_VERSION}"
-
-        # Install or build sampo-github-action binary
-        if [[ "${INPUT_USE_LOCAL_BUILD:-}" == "true" || "${INPUT_USE_LOCAL_BUILD:-}" == "1" ]]; then
-          echo "Building local sampo-github-action..."
-          if [[ -f "${GITHUB_WORKSPACE}/Cargo.toml" && -d "${GITHUB_WORKSPACE}/crates/sampo-github-action" ]]; then
-            echo "Found local sampo repository, building from source..."
-            cd "${GITHUB_WORKSPACE}"
-            cargo build --release --bin sampo-github-action
-            # Add the binary to PATH
-            mkdir -p "$HOME/.local/bin"
-            cp target/release/sampo-github-action "$HOME/.local/bin/"
-            echo "$HOME/.local/bin" >> $GITHUB_PATH
-          else
-            echo "Local build requested but sampo repository structure not found, falling back to published version..."
-            cargo binstall --no-confirm --version "${ACTION_VERSION}" sampo-github-action
-          fi
-        else
-          echo "Installing sampo-github-action..."
-          cargo binstall --no-confirm --version "${ACTION_VERSION}" sampo-github-action
+        if [[ ! "$FORK_BINARY_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "Expected a lowercase SHA-256 digest" >&2
+          exit 1
         fi
+        mkdir -p "$HOME/.local/bin"
+        curl --fail --location --silent --show-error "$FORK_BINARY_URL" -o "$HOME/.local/bin/sampo-github-action"
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual_sha256="$(sha256sum "$HOME/.local/bin/sampo-github-action" | cut -d ' ' -f 1)"
+        else
+          actual_sha256="$(shasum -a 256 "$HOME/.local/bin/sampo-github-action" | cut -d ' ' -f 1)"
+        fi
+        if [[ "$actual_sha256" != "$FORK_BINARY_SHA256" ]]; then
+          echo "Fork binary SHA-256 mismatch" >&2
+          exit 1
+        fi
+        chmod +x "$HOME/.local/bin/sampo-github-action"
+        export PATH="$HOME/.local/bin:$PATH"
 
         # Ensure git available (needed for tags and pushing)
         if ! command -v git >/dev/null 2>&1; then

@@ -1,0 +1,57 @@
+name: Fork binary builds
+on:
+  push:
+    branches: [fork/forgejo-binaries]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test action
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          RUSTFLAGS: -Dwarnings
+        run: |
+          cargo test --locked -p sampo-github-action
+          cargo clippy --locked -p sampo-github-action --all-targets --all-features
+      - name: Build action binary
+        run: |
+          cargo build --locked --release -p sampo-github-action --bin sampo-github-action
+          mkdir -p dist
+          cp target/release/sampo-github-action "dist/sampo-github-action-${{ matrix.target }}"
+          file "dist/sampo-github-action-${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sampo-github-action-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sampo-github-action-*
+          merge-multiple: true
+          path: dist
+      - name: Publish fork binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum sampo-github-action-* > SHA256SUMS
+          gh release create "fork-${GITHUB_SHA}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Forgejo fork ${GITHUB_SHA}" --notes "Temporary fork binaries built from commit ${GITHUB_SHA}." sampo-github-action-* SHA256SUMS
