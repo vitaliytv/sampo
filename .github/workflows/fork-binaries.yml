@@ -12,7 +12,8 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { os: macos-latest, target: aarch64-apple-darwin }
+          # macos-latest can wait for an ARM64 runner until GitHub cancels the job; Intel cross-compiles.
+          - { os: macos-15-intel, target: aarch64-apple-darwin }
           - { os: macos-15-intel, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
@@ -26,9 +27,10 @@ jobs:
           cargo clippy --locked -p sampo-github-action --all-targets --all-features
       - name: Build action binary
         run: |
-          cargo build --locked --release -p sampo-github-action --bin sampo-github-action
+          rustup target add ${{ matrix.target }}
+          cargo build --locked --release --target ${{ matrix.target }} -p sampo-github-action --bin sampo-github-action
           mkdir -p dist
-          cp target/release/sampo-github-action "dist/sampo-github-action-${{ matrix.target }}"
+          cp target/${{ matrix.target }}/release/sampo-github-action "dist/sampo-github-action-${{ matrix.target }}"
           file "dist/sampo-github-action-${{ matrix.target }}"
       - uses: actions/upload-artifact@v4
         with:
